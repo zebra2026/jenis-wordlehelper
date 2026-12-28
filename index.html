@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121213">
+<title>Jeni's Wordle Helper</title>
+<!--
+  Jeni's Wordle Helper — page, styling and tile input. The math is in engine.js.
+
+  CHANGELOG
+    v1.3.1 (2026-12-28) — Fix: Chrome could pair a new page with an old cached
+      engine.js, which left the bucket detail empty. The version is now part of
+      the engine's address, and the page says so if the two don't match.
+      For a new version, change it in THREE places: VERSION below, the engine
+      <script> line, and VERSION in engine.js (test.html has the line too).
+    v1.3 (2026-12-28) — Copy buttons for the words, the table and the bucket
+      detail. Bucket detail for any word (type it, or tap one in the table).
+      Version number at the bottom of the page.
+    v1.2 (2026-12-27) — % signs in the table, and a line above it saying
+      which words are being counted. Display only; no ranking changes.
+    v1.1 (2026-12-27) — Six rows from the start, like WordleWise. P(>N)
+      columns. Tap a column heading to sort all guesses by it. Rank scrolls
+      to the results. Ships with used-answers.txt.
+    v1.0 (2026-12-27) — First version. WordleWise-style tiles, buckets-first
+      ranking, A–H switch, optional used-answers.txt.
+
+  The tile input and dark look are adapted from WordleWise:
+  https://github.com/nathan-beam/wordle_wise
+
+  MIT License. Copyright (c) 2025 Nathan Beam
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+-->
+<style>
+  :root { --bg:#121213; --line:#3a3a3c; --text:#fff; --muted:#a3a5a8; --gray:#3a3a3c; --yellow:#b59f3b; --green:#538d4e; --accent:#6aaa64; }
+  * { box-sizing:border-box; margin:0; }
+  [hidden] { display:none !important; }
+  body { background:var(--bg); color:var(--text); font:16px/1.45 -apple-system, "Helvetica Neue", Arial, sans-serif; -webkit-text-size-adjust:100%; }
+  main { max-width:560px; margin:0 auto; padding:16px 16px calc(40px + env(safe-area-inset-bottom)); }
+  h1 { font-size:1.35rem; text-align:center; margin-bottom:14px; }
+
+  .board { display:grid; gap:5px; justify-content:center; }
+  .row { display:grid; grid-template-columns:repeat(5, 58px); gap:5px; }
+  .tile { width:58px; height:58px; padding:0; border:2px solid var(--line); border-radius:3px; background:var(--bg); color:var(--text);
+          font-family:inherit; font-size:1.9rem; font-weight:700; line-height:1; text-align:center; text-transform:uppercase; caret-color:transparent; cursor:pointer;
+          -webkit-appearance:none; appearance:none; -webkit-tap-highlight-color:transparent; touch-action:manipulation; user-select:none; -webkit-user-select:none; }
+  .tile:focus { outline:2px solid var(--accent); outline-offset:1px; }
+  .tile.c0 { background:var(--gray); border-color:var(--gray); }
+  .tile.c1 { background:var(--yellow); border-color:var(--yellow); }
+  .tile.c2 { background:var(--green); border-color:var(--green); }
+
+  .buttons { display:flex; gap:10px; justify-content:center; margin:16px 0 10px; }
+  button { font-family:inherit; font-size:1rem; font-weight:600; line-height:1; min-height:46px; padding:0 22px; border:0; border-radius:8px; color:#fff; cursor:pointer; touch-action:manipulation; }
+  button:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+  #rank { background:var(--green); min-width:150px; }
+  #rank:disabled { background:var(--gray); cursor:default; }
+  #new { background:#565758; }
+  #message { min-height:1.5em; text-align:center; color:var(--muted); font-size:.95rem; }
+  #message.warn { color:#e8cf6a; }
+
+  .switches { display:flex; flex-wrap:wrap; gap:4px 22px; justify-content:center; margin:6px 0 4px; }
+  .switches label { display:flex; align-items:center; gap:8px; min-height:40px; font-size:.95rem; cursor:pointer; }
+  .switches input { width:20px; height:20px; accent-color:var(--accent); }
+
+  #results.stale { opacity:.4; }
+  .count { text-align:center; margin:10px 0 12px; }
+  .count b { display:block; font-size:2.6rem; line-height:1.1; color:var(--accent); font-variant-numeric:tabular-nums; }
+  .count span { color:var(--muted); font-size:.95rem; }
+  .words { display:grid; grid-template-columns:repeat(auto-fill, minmax(68px, 1fr)); gap:5px; max-height:176px; overflow-y:auto; }
+  .words span { border:1px solid var(--line); border-radius:4px; padding:5px 0; text-align:center; font-weight:600; font-size:.92rem; letter-spacing:.02em; }
+  .words .far { color:var(--muted); font-weight:400; border-style:dashed; }
+  .note { color:var(--muted); font-size:.88rem; margin-top:8px; }
+  h2 { font-size:1.1rem; margin:24px 0 6px; }
+  .bar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:24px; }
+  .bar h2 { margin:0; }
+  .copy { min-height:38px; padding:0 14px; background:none; border:1px solid #565758; font-size:.88rem; font-weight:500; white-space:nowrap; }
+  #copyWords { display:block; margin:10px 0 0 auto; }
+  td button { min-height:30px; padding:0; background:none; font-size:inherit; font-weight:inherit; letter-spacing:inherit; border-radius:0; text-decoration:underline; text-decoration-color:#565758; text-underline-offset:4px; }
+  #detailWord { width:100%; min-height:46px; margin:8px 0 4px; padding:0 14px; background:var(--bg); color:var(--text); border:2px solid var(--line); border-radius:8px; font:inherit; font-size:1rem; }
+  #detailWord:not(:placeholder-shown) { text-transform:uppercase; font-weight:700; letter-spacing:.06em; }
+  #detailWord:focus { outline:none; border-color:var(--accent); }
+  .bucket { padding:10px 0; border-bottom:1px solid #2a2a2c; }
+  .bucket > div { display:flex; align-items:center; gap:10px; font-size:.92rem; color:var(--muted); }
+  .bucket b { color:var(--text); }
+  .squares { display:inline-flex; gap:3px; }
+  .squares i { width:17px; height:17px; border-radius:2px; background:var(--gray); }
+  .squares .s1 { background:var(--yellow); } .squares .s2 { background:var(--green); }
+  .bucket p { margin-top:5px; font-weight:600; font-size:.95rem; word-spacing:.35em; line-height:1.55; }
+  .bucket .far { color:var(--muted); font-weight:400; }
+  footer { margin-top:36px; text-align:center; color:#77797c; font-size:.8rem; }
+  #counting { margin:0 0 4px; }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:right; padding:7px 0 7px 6px; border-bottom:1px solid #2a2a2c; font-size:.92rem; white-space:nowrap; }
+  th { color:var(--muted); font-weight:500; font-size:.8rem; vertical-align:middle; }
+  th button { min-height:40px; padding:0; border-radius:0; background:none; color:inherit; font-size:inherit; font-weight:inherit; }
+  th[aria-sort] { color:var(--text); }
+  th[aria-sort] button { font-weight:700; border-bottom:2px solid var(--accent); }
+  th:first-child, td:first-child { text-align:left; padding-left:0; }
+  td:first-child { font-weight:700; letter-spacing:.03em; }
+  td i { color:var(--accent); font-style:normal; }
+  @media (max-width:430px) { th, td { font-size:.84rem; padding-left:4px; } th { font-size:.74rem; } td:first-child { letter-spacing:0; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Jeni's Wordle Helper</h1>
+  <div class="board" id="board"></div>
+  <div class="buttons">
+    <button id="rank" type="button" disabled>Rank</button>
+    <button id="new" type="button">New game</button>
+  </div>
+  <div class="switches">
+    <label><input type="checkbox" id="ah" checked> Favor A–H answers</label>
+    <label id="usedBox" hidden><input type="checkbox" id="used" checked> <span id="usedText"></span></label>
+  </div>
+  <p id="message" role="status">Loading word lists…</p>
+
+  <section id="results" hidden>
+    <div class="count"><b id="count"></b><span id="split"></span></div>
+    <div class="words" id="words"></div>
+    <button type="button" class="copy" id="copyWords">Copy words</button>
+    <p class="note" id="usedFits" hidden></p>
+    <div id="ranking">
+    <div class="bar"><h2>Best next guesses</h2><button type="button" class="copy" id="copyTable">Copy table</button></div>
+    <p class="note" id="counting"></p>
+    <div class="scroll"><table>
+      <thead><tr id="heads"><th>Word</th></tr></thead>
+      <tbody id="table"></tbody>
+    </table></div>
+    <p class="note" id="legend"></p>
+
+    <div class="bar" id="detail"><h2>Bucket detail</h2><button type="button" class="copy" id="copyDetail" hidden>Copy detail</button></div>
+    <input id="detailWord" type="text" maxlength="5" placeholder="Type any word to see its buckets" aria-label="Word for bucket detail"
+           autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="done">
+    <p class="note" id="detailSummary"></p>
+    <div id="buckets"></div>
+    </div>
+  </section>
+  <footer id="version"></footer>
+</main>
+
+<script src="engine.js?v=1.3.1"></script>
+<script>
+'use strict';
+
+// ── Files, loaded from this page's own folder ──
+const ANSWER_FILE = 'wordle-answers-alphabetical.txt';
+const GUESS_FILE  = 'nyt-wordle-allowed-guesses-2026-03-06.txt';
+const USED_FILE   = 'used-answers.txt';      // optional: not there = nothing removed
+
+const VERSION = 'v1.3.1';
+const ROWS = 6;
+const SHOWN = 20;                            // guesses listed in the table
+// Table columns after Word: [engine field, heading, how to print it]
+const COLUMNS = [
+  ['win', 'Win', (v) => (v * 100).toFixed(1) + '%'],
+  ['buckets', 'Bkts', String],
+  ['worst', 'Worst', String],
+  ['alone', 'Alone', String],
+  ...Engine.P_THRESHOLDS.map((t) => ['p' + t, 'P>' + t, (v) => v.toFixed(0) + '%']),
+];
+const COLOR_NAMES = ['gray', 'yellow', 'green'];
+const $ = (id) => document.getElementById(id);
+
+let answers = [], guesses = [], used = new Set();
+let ranked = [], sortBy = 'win';             // full ranking, and the column it's shown by
+let now = null;                              // what the results on screen are based on
+let grid = [];                               // grid[row][col] = { letter, color, el }
+
+// ═══ TILES ═══════════════════════════════════════════════════════════════
+
+function addRow() {
+  const r = grid.length;
+  const rowEl = document.createElement('div');
+  rowEl.className = 'row';
+  const row = [];
+  for (let c = 0; c < 5; c++) {
+    const el = document.createElement('input');
+    Object.assign(el, { type: 'text', className: 'tile', autocomplete: 'off', spellcheck: false, enterKeyHint: 'go' });
+    el.setAttribute('autocorrect', 'off');
+    el.setAttribute('autocapitalize', 'characters');
+    el.addEventListener('click', () => tapTile(r, c));
+    el.addEventListener('keydown', (e) => keyInTile(e, r, c));
+    el.addEventListener('input', () => typedInTile(r, c));
+    el.addEventListener('paste', (e) => { e.preventDefault(); typeLetters(r, c, e.clipboardData.getData('text')); });
+    row.push({ letter: '', color: 0, el });
+    rowEl.append(el);
+  }
+  grid.push(row);
+  $('board').append(rowEl);
+  for (let c = 0; c < 5; c++) draw(r, c);
+}
+
+function draw(r, c) {
+  const { letter, color, el } = grid[r][c];
+  el.value = letter;
+  el.className = 'tile' + (letter ? ' c' + color : '');
+  // A filled tile is read-only so that tapping it to change its color does
+  // not bring up the phone keyboard. Clearing it makes it typeable again.
+  el.readOnly = letter !== '';
+  el.setAttribute('aria-label', `Row ${r + 1}, letter ${c + 1}: ${letter ? letter + ', ' + COLOR_NAMES[color] : 'empty'}`);
+}
+
+function setTile(r, c, letter, color = 0) {
+  grid[r][c].letter = letter;
+  grid[r][c].color = color;
+  draw(r, c);
+  boardChanged();
+}
+
+// Tapping: gray → yellow → green → cleared, as in WordleWise.
+function tapTile(r, c) {
+  const { letter, color, el } = grid[r][c];
+  if (!letter) return;                       // empty: the tap just moves here
+  if (color < 2) setTile(r, c, letter, color + 1);
+  else { setTile(r, c, ''); el.focus(); }
+}
+
+// Only moves the cursor. It never "clicks" a tile, so moving onto a filled
+// one cannot change its color (WordleWise does that on phones).
+function moveTo(r, c) {
+  if (c < 0) { r--; c = 4; }
+  if (c > 4) { r++; c = 0; }
+  if (r >= 0 && r < grid.length) grid[r][c].el.focus();
+}
+
+function typeLetters(r, c, text) {
+  for (const ch of text.replace(/[^a-z]/gi, '').toUpperCase()) {
+    if (r >= ROWS) break;
+    setTile(r, c, ch);
+    if (++c > 4) { c = 0; r++; }
+  }
+  if (r < ROWS) grid[r][c].el.focus();
+  else document.activeElement?.blur();        // past the last tile: stop typing
+}
+
+function keyInTile(e, r, c) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;             // leave Cmd+V etc. alone
+  const move = { ArrowLeft: [r, c - 1], ArrowRight: [r, c + 1], ArrowUp: [r - 1, c], ArrowDown: [r + 1, c] }[e.key];
+  if (move) { e.preventDefault(); moveTo(...move); }
+  else if (e.key === 'Enter') { e.preventDefault(); rank(true); }
+  else if (e.key === ' ') { e.preventDefault(); tapTile(r, c); }
+  else if (e.key === 'Backspace') {
+    e.preventDefault();
+    if (grid[r][c].letter) setTile(r, c, '');
+    else if (r > 0 || c > 0) {
+      if (--c < 0) { c = 4; r--; }
+      setTile(r, c, '');
+      grid[r][c].el.focus();
+    }
+  }
+  else if (/^[a-z]$/i.test(e.key)) { e.preventDefault(); typeLetters(r, c, e.key); }
+}
+
+// Backup for keyboards that don't report which key was pressed.
+function typedInTile(r, c) {
+  const text = grid[r][c].el.value.replace(/[^a-z]/gi, '');
+  if (text) typeLetters(r, c, text); else setTile(r, c, '');
+}
+
+// ═══ RANKING ═════════════════════════════════════════════════════════════
+
+const fullRows = () => grid.filter((row) => row.every((t) => t.letter));
+
+function say(text, warn = false) {
+  $('message').textContent = text;
+  $('message').classList.toggle('warn', warn);
+}
+
+function boardChanged() {
+  $('rank').disabled = !answers.length || fullRows().length === 0;
+  if (!$('results').hidden) {
+    $('results').classList.add('stale');
+    say('Board changed. Rank again to update.');
+  }
+}
+
+function rank(scroll = false) {
+  if ($('rank').disabled) return;
+  document.activeElement?.blur();            // put the phone keyboard away
+  say('Ranking…');
+  $('rank').disabled = true;
+  setTimeout(() => {                         // lets "Ranking…" appear first
+    try {
+      showRanking();
+      if (scroll && $('results').getBoundingClientRect().top > innerHeight * 0.5) {
+        $('results').scrollIntoView({ behavior: 'smooth' });
+      }
+    } finally { $('rank').disabled = fullRows().length === 0; }
+  }, 30);
+}
+
+function showRanking() {
+  const history = fullRows().map((row) => ({
+    word: row.map((t) => t.letter).join('').toLowerCase(),
+    colors: row.map((t) => t.color),
+  }));
+  const useAH = $('ah').checked;
+  const skipUsed = used.size > 0 && $('used').checked;
+  const live = skipUsed ? answers.filter((w) => !used.has(w)) : answers;
+
+  // Same three steps as the Python scripts: filter, weigh, rank.
+  const candidates = Engine.filterCandidates(live, history);
+  const weights = Engine.makeWeights(live, useAH);
+  const usedFits = skipUsed ? Engine.filterCandidates(answers.filter((w) => used.has(w)), history) : [];
+
+  $('results').hidden = false;
+  $('results').classList.remove('stale');
+
+  const inside = candidates.filter(Engine.isAH).length;
+  $('count').textContent = candidates.length;
+  $('split').textContent = (candidates.length === 1 ? 'possible word' : 'possible words') +
+    ` (${inside} A–H, ${candidates.length - inside} I–Z)`;
+  $('words').replaceChildren(...candidates.map((w) => {
+    const s = document.createElement('span');
+    s.textContent = w.toUpperCase();
+    if (useAH && inside && !Engine.isAH(w)) s.className = 'far';
+    return s;
+  }));
+  $('usedFits').hidden = usedFits.length === 0;
+  $('usedFits').textContent = 'Also fits, but already used: ' + usedFits.join(' ').toUpperCase();
+
+  // Keep every guess, not just the top 20, so sorting can reach all of them.
+  ranked = candidates.length > 1 ? Engine.rankGuesses(guesses, candidates, weights, { useAH, topN: Infinity }) : [];
+  $('ranking').hidden = ranked.length === 0;
+  $('copyWords').hidden = candidates.length === 0;
+  showTable();
+  // The words behind Bkts, Worst, Alone and the P columns (the P denominator).
+  const onlyAH = useAH && inside > 0;
+  $('counting').textContent = `Counting ${onlyAH ? inside : candidates.length} ${onlyAH ? 'A–H' : 'possible'} words` +
+    (skipUsed ? ', past answers left out.' : used.size ? ', past answers included.' : '.');
+  now = { history, candidates, weights, useAH, onlyAH };
+  showDetail();
+  $('legend').textContent = 'Tap a heading to sort all guesses by it, or a word to see its buckets. ✓ = could be the answer. ' +
+    'Win = chance of being right by the guess after this one. P>5 = share of the counted words that land in a bucket bigger than 5.' +
+    (useAH && !inside ? ' No A–H words are left, so every word counts equally.' : '');
+
+  // Messages worth stopping for, most important first.
+  const unfinished = grid.findIndex((row) => row.some((t) => t.letter) && !row.every((t) => t.letter));
+  const unknown = history.find((h) => !guesses.includes(h.word));
+  if (candidates.length === 0) say('No words fit. Check the tile colors.', true);
+  else if (unfinished >= 0) say(`Row ${unfinished + 1} isn't finished, so it was ignored.`, true);
+  else if (unknown) say(`${unknown.word.toUpperCase()} isn't in the guess list. Check the spelling.`, true);
+  else say('');
+}
+
+const shownRows = () => Engine.sortRows(ranked, sortBy).slice(0, SHOWN);
+
+function showTable() {
+  document.querySelectorAll('#heads th[data-key]').forEach((th) => {
+    const on = th.dataset.key === sortBy;
+    if (on) th.setAttribute('aria-sort', ['win', 'buckets', 'alone'].includes(sortBy) ? 'descending' : 'ascending');
+    else th.removeAttribute('aria-sort');
+  });
+  $('table').replaceChildren(...shownRows().map((row) => {
+    const tr = document.createElement('tr');
+    const word = document.createElement('td');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.textContent = row.word.toUpperCase();
+    open.addEventListener('click', () => {
+      $('detailWord').value = open.textContent;
+      showDetail();
+      $('detail').scrollIntoView({ behavior: 'smooth' });
+    });
+    word.append(open);
+    tr.append(word);
+    COLUMNS.forEach(([key, , print]) => { const td = document.createElement('td'); td.textContent = print(row[key]); tr.append(td); });
+    if (row.possible) { const tick = document.createElement('i'); tick.textContent = ' ✓'; tr.firstChild.append(tick); }
+    return tr;
+  }));
+}
+
+// ═══ BUCKET DETAIL ═══════════════════════════════════════════════════════
+
+const detailWord = () => $('detailWord').value.trim().toLowerCase();
+const oddsText = (n, extra) => (n === 0 ? 'long shot' : n > 1 ? `1 in ${n}` : extra ? 'near certain' : 'certain');
+
+// Numbers for one bucket. With A–H on, `count` is its A–H words and `extra`
+// is the I–Z words that share the bucket.
+function bucketNumbers(words) {
+  const count = now.onlyAH ? words.filter(Engine.isAH).length : words.length;
+  return { count, extra: words.length - count };
+}
+
+function detailSummary(word) {
+  const [r] = Engine.rankGuesses([word], now.candidates, now.weights, { useAH: now.useAH });
+  return `${word.toUpperCase()}: ` + COLUMNS.map(([key, title, print]) => `${title} ${print(r[key])}`).join(', ');
+}
+
+function showDetail() {
+  const word = detailWord();
+  const ready = now && now.candidates.length > 1 && /^[a-z]{5}$/.test(word);
+  $('copyDetail').hidden = !ready;
+  $('detailSummary').textContent = !ready ? '' : detailSummary(word) + '.' +
+    (guesses.includes(word) ? '' : ' Not in the guess list, so the game may not accept it.');
+  $('buckets').replaceChildren(...(!ready ? [] : Engine.splitBuckets(word, now.candidates, now.onlyAH)).map(({ colors, words }) => {
+    const { count, extra } = bucketNumbers(words);
+    const box = document.createElement('div');
+    box.className = 'bucket';
+    const top = document.createElement('div');
+    const squares = document.createElement('span');
+    squares.className = 'squares';
+    squares.setAttribute('role', 'img');
+    squares.setAttribute('aria-label', colors.map((c) => COLOR_NAMES[c]).join(', '));
+    colors.forEach((c) => { const i = document.createElement('i'); i.className = 's' + c; squares.append(i); });
+    const size = document.createElement('b');
+    size.textContent = count;
+    const odds = document.createElement('span');     // own element, so the gap applies
+    odds.textContent = oddsText(count, extra);
+    top.append(squares, size, extra ? `+${extra} I–Z` : '', odds);
+    const list = document.createElement('p');
+    words.forEach((w) => {
+      const s = document.createElement('span');
+      if (now.onlyAH && !Engine.isAH(w)) s.className = 'far';
+      s.textContent = w.toUpperCase();
+      list.append(s, ' ');
+    });
+    box.append(top, list);
+    return box;
+  }));
+}
+
+// ═══ COPYING ═════════════════════════════════════════════════════════════
+
+const SQUARES = ['⬛', '🟨', '🟩'];
+const squaresOf = (colors) => colors.map((c) => SQUARES[c]).join('');
+
+// First lines of everything copied, so it makes sense wherever it's pasted.
+const copyHeader = () => now.history.map((h) => `${h.word.toUpperCase()} ${squaresOf(h.colors)}`).join('\n') +
+  `\n${now.candidates.length} ${$('split').textContent}\n`;
+
+const wordsText = () => copyHeader() + '\n' + now.candidates.join(' ').toUpperCase();
+
+function tableText() {
+  const lines = [['Word', ...COLUMNS.map(([, title]) => title)],
+    ...shownRows().map((r) => [r.word.toUpperCase() + (r.possible ? ' ✓' : ''), ...COLUMNS.map(([key, , print]) => print(r[key]))])];
+  const widths = lines[0].map((_, i) => Math.max(...lines.map((line) => line[i].length)));
+  const text = lines.map((line) => line.map((v, i) => (i ? v.padStart(widths[i]) : v.padEnd(widths[i]))).join('  '));
+  text.splice(1, 0, widths.map((w) => '-'.repeat(w)).join('  '));
+  const title = COLUMNS.find(([key]) => key === sortBy)[1];
+  return `${copyHeader()}\nBest next guesses, sorted by ${title}. ${$('counting').textContent}\n${text.join('\n')}\n✓ = could be the answer`;
+}
+
+function detailText() {
+  const word = detailWord();
+  return `${copyHeader()}\n${detailSummary(word)}. ${$('counting').textContent}\n` +
+    Engine.splitBuckets(word, now.candidates, now.onlyAH).map(({ colors, words }) => {
+      const { count, extra } = bucketNumbers(words);
+      return `${squaresOf(colors)}  ${count}${extra ? ` (+${extra} I–Z)` : ''}  ${oddsText(count, extra)}: ${words.join(' ').toUpperCase()}`;
+    }).join('\n');
+}
+
+async function copy(button, makeText) {
+  const text = makeText();
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch {
+    // Browsers only allow the line above on https or localhost. On a phone
+    // using http://192.168.x.x, fall back to the older select-and-copy way.
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.readOnly = true;                    // no keyboard flash on phones
+    area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px';
+    document.body.append(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    try { ok = document.execCommand('copy'); } catch {}
+    area.remove();
+  }
+  const label = button.dataset.label ??= button.textContent;
+  button.textContent = ok ? 'Copied' : 'Couldn\'t copy';
+  clearTimeout(button.timer);
+  button.timer = setTimeout(() => { button.textContent = label; }, 1800);
+}
+
+function makeHeadings() {
+  for (const [key, title] of COLUMNS) {
+    const th = document.createElement('th');
+    const button = document.createElement('button');
+    th.dataset.key = key;
+    button.type = 'button';
+    button.textContent = title;
+    button.addEventListener('click', () => { sortBy = key; showTable(); });
+    th.append(button);
+    $('heads').append(th);
+  }
+}
+
+// ═══ START ═══════════════════════════════════════════════════════════════
+
+function newGame() {
+  grid = [];
+  $('board').replaceChildren();
+  for (let i = 0; i < ROWS; i++) addRow();
+  $('results').hidden = true;
+  sortBy = 'win';
+  now = null;
+  $('detailWord').value = '';
+  $('rank').disabled = true;
+  if (answers.length) say('Type a guess, then tap its tiles to set the colors.');
+}
+
+// Remember the switches on this device. Harmless if storage is blocked.
+function remember(id) {
+  try { const v = localStorage.getItem(id); if (v !== null) $(id).checked = v === '1'; } catch {}
+  $(id).addEventListener('change', () => {
+    try { localStorage.setItem(id, $(id).checked ? '1' : '0'); } catch {}
+    if (!$('results').hidden) rank();
+  });
+}
+
+async function readText(file) {
+  const reply = await fetch(file, { cache: 'no-cache' });
+  if (!reply.ok) throw new Error(file);
+  return reply.text();
+}
+
+async function start() {
+  makeHeadings();
+  newGame();
+  remember('ah');
+  remember('used');
+  $('version').textContent = VERSION;
+  if (Engine.VERSION !== VERSION) {
+    say(`This page is ${VERSION} but engine.js is ${Engine.VERSION || 'older'}. Reload with Cmd+Shift+R, or copy both files again.`, true);
+    return;
+  }
+  $('detailWord').addEventListener('input', showDetail);
+  $('detailWord').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+  $('copyWords').addEventListener('click', (e) => copy(e.currentTarget, wordsText));
+  $('copyTable').addEventListener('click', (e) => copy(e.currentTarget, tableText));
+  $('copyDetail').addEventListener('click', (e) => copy(e.currentTarget, detailText));
+  $('rank').addEventListener('click', () => rank(true));
+  $('new').addEventListener('click', () => { newGame(); grid[0][0].el.focus(); });
+  try {
+    const [a, g] = await Promise.all([readText(ANSWER_FILE), readText(GUESS_FILE)]);
+    answers = Engine.parseWordList(a);
+    guesses = Engine.parseWordList(g);
+  } catch {
+    say(location.protocol === 'file:'
+      ? 'Can\'t read the word lists. In Terminal, run "python3 -m http.server" in this folder, then open localhost:8000.'
+      : 'Can\'t load the word lists. Check that both .txt files are next to index.html.', true);
+    return;
+  }
+  try {
+    const list = Engine.parseUsedAnswers(await readText(USED_FILE)).filter((w) => answers.includes(w));
+    used = new Set(list);
+  } catch {}                                 // no file: play with every answer
+  $('usedBox').hidden = used.size === 0;
+  $('usedText').textContent = `Skip past answers (${used.size})`;
+  $('rank').disabled = fullRows().length === 0;
+  say('Type a guess, then tap its tiles to set the colors.');
+}
+
+start();
+</script>
+</body>
+</html>

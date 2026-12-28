@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wordle Helper Checks</title>
+<!--
+  Runs the engine checks from the spec in this browser. Expected values come
+  from the Python engine (wordle_engine_v2_2.py) and the CRANE playbooks.
+  CHANGELOG
+    v1.3.1 (2026-12-28) — Loads the engine by version, like index.html.
+    v1.3 (2026-12-28) — Added the bucket detail check.
+    v1.1 (2026-12-27) — Added the P(>N) and sorting check.
+    v1.0 (2026-12-27) — First version.
+-->
+<style>
+  body { background:#121213; color:#fff; font:16px/1.5 -apple-system, Arial, sans-serif; max-width:640px; margin:0 auto; padding:20px 16px; }
+  li { margin:10px 0; } .pass { color:#6aaa64; font-weight:700; } .fail { color:#ff6b6b; font-weight:700; } small { color:#a3a5a8; display:block; }
+</style>
+</head>
+<body>
+<h1>Engine checks</h1>
+<p id="summary">Running… this can take a minute on a phone.</p>
+<ol id="list"></ol>
+<script src="engine.js?v=1.3.1"></script>
+<script>
+'use strict';
+const pause = () => new Promise((r) => setTimeout(r, 30));
+let failed = 0;
+async function check(name, run) {
+  const li = document.createElement('li');
+  li.textContent = name + ' … ';
+  document.getElementById('list').append(li);
+  await pause();
+  const t0 = performance.now();
+  let ok = false, got;
+  try { [ok, got] = run(); } catch (e) { got = String(e); }
+  if (!ok) failed++;
+  const mark = document.createElement('span');
+  mark.className = ok ? 'pass' : 'fail';
+  mark.textContent = ok ? 'PASS' : 'FAIL';
+  const detail = document.createElement('small');
+  detail.textContent = `${got} (${((performance.now() - t0) / 1000).toFixed(2)} s)`;
+  li.append(mark, detail);
+}
+(async () => {
+  const text = (f) => fetch(f).then((r) => { if (!r.ok) throw new Error('Missing ' + f); return r.text(); });
+  let A, G;
+  try {
+    A = Engine.parseWordList(await text('wordle-answers-alphabetical.txt'));
+    G = Engine.parseWordList(await text('nyt-wordle-allowed-guesses-2026-03-06.txt'));
+  } catch (e) { document.getElementById('summary').textContent = 'Could not load the word lists. ' + e.message; return; }
+  const plain = Engine.makeWeights(A, false), ah = Engine.makeWeights(A, true);
+  const pool = (words, ...h) => Engine.filterCandidates(words, h.map(([word, c]) => ({ word, colors: [...c].map(Number) })));
+
+  await check('Word lists are complete', () => [A.length === 2315 && G.length === 14855, `${A.length} answers, ${G.length} guesses`]);
+  await check('All 34 million color patterns match Python', () => {
+    // A running checksum over every pattern, compared with Python's.
+    const codes = A.map(Engine.encode); let h = 2166136261;
+    for (const g of G) { const e = Engine.encode(g); for (const a of codes) h = Math.imul(h ^ Engine.patternCode(e, a), 16777619) >>> 0; }
+    return [h === 2564711352, `checksum ${h}`];
+  });
+  await check('RAISE, R and A yellow, A–H off: BROND first', () => {
+    const p = pool(A, ['raise', '11000']), t = Engine.rankGuesses(G, p, plain, { useAH: false })[0];
+    return [p.length === 78 && t.word === 'brond' && t.buckets === 35 && t.worst === 15, `${p.length} words; ${t.word.toUpperCase()}, ${t.buckets} buckets, worst ${t.worst}`];
+  });
+  await check('Same pool: P(>N) values, and sorting by Worst puts TRONC first', () => {
+    const rows = Engine.rankGuesses(G, pool(A, ['raise', '11000']), plain, { useAH: false, topN: Infinity });
+    const b = rows[0], p = [b.p5, b.p3, b.p2].map((v) => v.toFixed(1)).join(' '), t = Engine.sortRows(rows, 'worst')[0];
+    return [p === '43.6 48.7 56.4' && t.word === 'tronc' && t.worst === 9, `BROND ${p}; ${t.word.toUpperCase()} worst ${t.worst}`];
+  });
+  await check('Bucket detail: BROND on the same pool', () => {
+    const b = Engine.splitBuckets('brond', pool(A, ['raise', '11000'])), n = b.reduce((s, x) => s + x.words.length, 0);
+    return [b.length === 35 && b[0].words.length === 15 && n === 78, `${b.length} buckets, biggest ${b[0].words.length}, ${n} words in all`];
+  });
+  await check('Repeated letters: RAISE then SHEEP leaves 7 words', () => {
+    const p = pool(A, ['raise', '00001'], ['sheep', '00200']); return [p.length === 7, p.join(' ').toUpperCase()];
+  });
+  await check('CRANE, C R A green: 7 words, best win 85.7%', () => {
+    const p = pool(A, ['crane', '22200']), w = (Engine.rankGuesses(G, p, ah)[0].win * 100).toFixed(1); return [p.length === 7 && w === '85.7', `${p.length} words, ${w}%`];
+  });
+  await check('Same without CRAWL (a past answer): 6 words, 100%', () => {
+    const live = A.filter((w) => w !== 'crawl'), p = pool(live, ['crane', '22200']);
+    const w = (Engine.rankGuesses(G, p, Engine.makeWeights(live, true))[0].win * 100).toFixed(1); return [p.length === 6 && w === '100.0', `${p.length} words, ${w}%`];
+  });
+  await check('CRANE overall, A–H on: 79.6%', () => {
+    const groups = new Map(); let total = 0, won = 0;
+    for (const w of A) { const k = Engine.getPattern('crane', w); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(w); total += ah.get(w); }
+    for (const [k, p] of groups) {
+      const mass = p.reduce((s, w) => s + ah.get(w), 0);
+      won += k === Engine.ALL_GREEN || p.length <= 2 ? mass : Engine.rankGuesses(G, p, ah, { topN: 1 })[0].win * mass;
+    }
+    const pct = (won / total * 100).toFixed(1); return [pct === '79.6', pct + '%'];
+  });
+  document.getElementById('summary').textContent = failed ? `${failed} check(s) failed. Don't rely on the page yet.` : 'All checks passed.';
+})();
+</script>
+</body>
+</html>
