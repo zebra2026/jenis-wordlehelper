@@ -170,6 +170,7 @@ ester
 ether
 evade
 event
+exact
 exalt
 excel
 exult
