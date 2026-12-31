@@ -135,6 +135,7 @@ defer
 delay
 delve
 depot
+derby
 detox
 diary
 digit
